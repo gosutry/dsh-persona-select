@@ -41,7 +41,7 @@ import {
   writeStoreFile,
 } from './store.js';
 const PLUGIN_NAME = 'dsh-persona-select';
-const PLUGIN_VERSION = '0.5.4';
+const PLUGIN_VERSION = '0.5.5';
 const ROUTE_PREFIX = '/persona-select';
 const SECTION_NAME = 'plugin:persona-select';
 const HISTORY_PROJECTION_KEY = 'personaSelectHistory';
@@ -693,6 +693,8 @@ function toolBaselineState(agent) {
 }
 const personaInRequest = new WeakMap();
 const personaRendered = new WeakMap();
+/** 上一次请求真正发出去的人设正文：正文被改动时也走整段替换，而不是追加。 */
+const personaTextInRequest = new WeakMap();
 function noteRenderedPersona(state, agent, sessionId) {
   try {
     if (agent === null || typeof agent !== 'object') return;
@@ -723,8 +725,13 @@ function convergeOnPersonaSwitch(state, agent, sessionId, outgoing) {
       personaInRequest.set(agent, rendered);
       if (durable !== rendered) rememberPromptPersona(state, sessionId, rendered);
     }
-    const switched = before !== undefined && before !== rendered;
-    if (switched && outgoing > 0) rememberPersonaSwitched(state, sessionId);
+    const textNow = currentText(state, sessionId);
+    const textBefore = personaTextInRequest.get(agent);
+    const textChanged = textBefore !== undefined && textBefore !== textNow;
+    if (outgoing > 0) personaTextInRequest.set(agent, textNow);
+    const personChanged = before !== undefined && before !== rendered;
+    const switched = personChanged || (textChanged && outgoing > 0);
+    if (personChanged && outgoing > 0) rememberPersonaSwitched(state, sessionId);
     return switched;
   } catch {
     return false;
