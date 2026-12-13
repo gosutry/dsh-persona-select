@@ -10,10 +10,23 @@ let disposing = null;
 const owners = new Set();
 
 function rootOf(ctx) {
-  if (ctx !== null && ctx !== undefined && ctx.root !== undefined) return ctx.root;
+  // cordis 4 起，子上下文上读取未注入的 `ctx.root` 会抛
+  // "cannot get property \"root\" without inject"；`ctx.parent` 也早已不是上下文属性。
+  // 稳定的上溯路径是 fiber.parent（根 fiber 的 parent 就是根上下文本身），
+  // 这样无论插件行挂在哪一层，核心都只挂到根上。
   let current = ctx;
-  while (current !== null && current !== undefined && current.parent !== undefined) current = current.parent;
-  return current;
+  try {
+    let guard = 0;
+    while (current !== null && current !== undefined && guard < 64) {
+      const fiber = current.fiber;
+      if (!fiber || !fiber.parent || fiber.parent.fiber === fiber) break;
+      current = fiber.parent;
+      guard += 1;
+    }
+  } catch {
+    return ctx;
+  }
+  return current === undefined ? ctx : current;
 }
 
 function beginDispose() {

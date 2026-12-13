@@ -41,7 +41,7 @@ import {
   writeStoreFile,
 } from './store.js';
 const PLUGIN_NAME = 'dsh-persona-select';
-const PLUGIN_VERSION = '0.5.5';
+const PLUGIN_VERSION = '0.5.6';
 const ROUTE_PREFIX = '/persona-select';
 const SECTION_NAME = 'plugin:persona-select';
 const HISTORY_PROJECTION_KEY = 'personaSelectHistory';
@@ -81,12 +81,53 @@ function sendMethodNotAllowed(res, allow) {
   res.end();
 }
 function rejected(ctx, req, res) {
-  const connection = Reflect.get(ctx, 'connection');
-  const rejection = connection.requestRejection(req);
-  if (rejection === undefined) return false;
-  res.statusCode = rejection;
-  res.end();
-  return true;
+  // dsh 0.3 起 connection.requestRejection 已被移除（迁到 host-authentication-token），
+  // 旧代码在这里直接调用会抛 TypeError，整个 /persona-select/* 都被宿主 Web 层回成 400。
+  // 新版本由全局 HTTP 鉴权先挡未登录请求（401）；这里再补一层同源/跨站校验。
+  let connection;
+  try {
+    connection = Reflect.get(ctx, 'connection');
+  } catch {
+    connection = undefined;
+  }
+  if (connection !== undefined && connection !== null) {
+    try {
+      if (typeof connection.requestRejection === 'function') {
+        const rejection = connection.requestRejection(req);
+        if (rejection !== undefined && rejection !== null) {
+          res.statusCode = rejection;
+          res.end();
+          return true;
+        }
+        return false;
+      }
+    } catch {
+      // 旧栅栏自己抛错时不能放行，落到下面的本地校验。
+    }
+  }
+  const headers = req !== null && req !== undefined ? req.headers : undefined;
+  const site = headers !== null && headers !== undefined ? headers['sec-fetch-site'] : undefined;
+  if (site === 'cross-site') {
+    res.statusCode = 403;
+    res.end();
+    return true;
+  }
+  const origin = headers !== null && headers !== undefined ? headers.origin : undefined;
+  const host = headers !== null && headers !== undefined ? headers.host : undefined;
+  if (typeof origin === 'string' && origin !== '' && origin !== 'null' && typeof host === 'string' && host !== '') {
+    let originHost = null;
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      originHost = null;
+    }
+    if (originHost !== null && originHost !== host) {
+      res.statusCode = 403;
+      res.end();
+      return true;
+    }
+  }
+  return false;
 }
 function requestUrl(req) {
   return new URL(String(req.url ?? '/'), 'http://localhost');
