@@ -1,4 +1,4 @@
-import { acquireCore } from '../dsh-persona-select/lib/core/owner.js';
+import { acquireCore } from 'dsh-persona-select/core/owner';
 
 export const inject = [];
 
