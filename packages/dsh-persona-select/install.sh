@@ -6,6 +6,7 @@
 #   4) bundles 只保留主包（组件由主包 patch 插入）
 #   5) 删掉旧的 .disabled 标记
 #   6) 清掉 plugin-activations 里这条记录，避免宿主按“上次没确认”把整包停用
+#   7) 自动把主包的两个组件依赖与组件包的 peerDependencies 修回插件版本号
 #
 # 用法：bash install.sh [profile]     # 默认 profile 是 web
 # 前提：本脚本所在包与 picker / settings 两个包目录同级。
@@ -48,6 +49,53 @@ for p in "${PACKAGES[@]}"; do
   rm -f "$NODE_MODULES/$p.disabled"
   echo "已放入：$p"
 done
+
+# 自动修复依赖：不管来包里的 package.json 写的是 file: 路径还是旧版本号，装好后统一对齐到主包版本
+python3 - "$DSH_HOME" "${PACKAGES[@]}" <<'PY'
+import json, os, sys
+
+home, packages = sys.argv[1], sys.argv[2:]
+main = "dsh-persona-select"
+components = ("dsh-persona-select-picker", "dsh-persona-select-settings")
+
+def load(name):
+    path = os.path.join(home, "plugin-src", name, "package.json")
+    with open(path, encoding="utf-8") as fh:
+        return path, json.load(fh)
+
+def save(path, doc):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False, indent=2)
+        fh.write(chr(10))
+
+main_path, main_doc = load(main)
+ver = str(main_doc.get("version", "")).strip()
+if not ver:
+    raise SystemExit("主包 package.json 缺少 version，无法自动修复依赖")
+
+deps = main_doc.setdefault("dependencies", {})
+changed = 0
+for comp in components:
+    if deps.get(comp) != ver:
+        old = deps.get(comp)
+        deps[comp] = ver
+        changed += 1
+        print("已修复依赖：%s -> %s：%s => %s" % (main, comp, old, ver))
+if changed:
+    save(main_path, main_doc)
+
+for comp in components:
+    path, doc = load(comp)
+    peers = doc.get("peerDependencies")
+    if isinstance(peers, dict) and peers.get(main) != ver:
+        old = peers.get(main)
+        peers[main] = ver
+        save(path, doc)
+        print("已修复 peerDependencies：%s -> %s：%s => %s" % (comp, main, old, ver))
+
+if not changed:
+    print("依赖检查通过：已是版本号 %s" % ver)
+PY
 
 python3 - "$PROFILE_DIR" "$DSH_HOME" "${PACKAGES[@]}" <<'PY'
 import json, os, sys, time
