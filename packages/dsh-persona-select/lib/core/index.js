@@ -42,7 +42,7 @@ import {
   writeStoreFile,
 } from './store.js';
 const PLUGIN_NAME = 'dsh-persona-select';
-const PLUGIN_VERSION = '0.5.11';
+const PLUGIN_VERSION = '0.5.12';
 const ROUTE_PREFIX = '/persona-select';
 const SECTION_NAME = 'plugin:persona-select';
 const HISTORY_PROJECTION_KEY = 'personaSelectHistory';
@@ -775,26 +775,108 @@ function activeSystemPromptSections(messages) {
   }
   return { active, checked };
 }
-function verifyPersonaDelivery(state, sessionId, messages) {
-  const expected = activeDeliverySignature(state, sessionId);
-  const observed = activeSystemPromptSections(messages);
-  if (!observed.checked) return null;
+/** 从持久化事件重放 system/prompt 已提交段，规则与宿主 systemSections 投影一致。 */
+function activeSystemPromptSectionsFromEvents(events) {
+  const active = new Map();
+  let checked = false;
+  if (!Array.isArray(events)) return { active, checked };
+  for (const event of events) {
+    if (event?.type !== 'system/message') continue;
+    const message = event?.data?.message;
+    const source = message?.source;
+    if (source?.kind !== 'system-prompt') continue;
+    checked = true;
+    if (source.sections === undefined) {
+      active.clear();
+      continue;
+    }
+    const sections = Array.isArray(source.sections) ? source.sections : [];
+    if (!source.reset && sections.length === 0) continue;
+    if (source.reset === true) active.clear();
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const section of sections) {
+      if (section === null || typeof section !== 'object') continue;
+      const name = section.name;
+      if (typeof name !== 'string' || name === '') continue;
+      if (section.state !== 'active') {
+        active.delete(name);
+        continue;
+      }
+      const index = Number.isInteger(section.contentIndex) ? section.contentIndex : -1;
+      const block = index >= 0 ? content[index] : undefined;
+      active.set(name, typeof block?.text === 'string' ? block.text : '');
+    }
+  }
+  return { active, checked };
+}
+function deliveryFromObserved(state, expected, observed) {
+  if (observed === null || observed === undefined || observed.checked !== true) return null;
   const sectionName = state.section.name ?? SECTION_NAME;
   const actual = observed.active.get(sectionName);
-  const delivered = expected.wanted
-    && typeof actual === 'string'
-    && actual.trim() === expected.text.trim();
+  const actualText = typeof actual === 'string' ? actual.trim() : '';
+  const present = actualText !== '';
+  const delivered = expected.wanted === true
+    && present
+    && actualText === expected.text.trim();
   return {
     signature: expected.signature,
     wanted: expected.wanted,
     delivered,
+    dropped: expected.wanted === true && !present,
     checkedAt: Date.now(),
     activeNames: [...observed.active.keys()],
   };
 }
+function verifyPersonaDelivery(state, sessionId, messages) {
+  const expected = activeDeliverySignature(state, sessionId);
+  return deliveryFromObserved(state, expected, activeSystemPromptSections(messages));
+}
 function rememberPersonaDelivery(state, sessionId, delivery) {
   if (typeof sessionId !== 'string' || sessionId === '' || delivery === null || delivery === undefined) return;
   boundedRemember(state.deliveryBySession, sessionId, delivery);
+}
+async function resolvePersonaDelivery(state, ctx, sessionId, expected) {
+  if (typeof sessionId !== 'string' || sessionId === '') return null;
+  const record = sessionRecordOf(state.doc, sessionId);
+  if (record !== null) {
+    const attemptedId = record.promptPersonaId !== undefined ? record.promptPersonaId : record.activeId;
+    const currentId = activeIdOf(state.doc, sessionId);
+    if (attemptedId !== undefined && attemptedId !== currentId) return null;
+  }
+  const cached = state.deliveryBySession.get(sessionId);
+  if (cached !== undefined && cached.signature === expected.signature) return cached;
+  let observed = null;
+  try {
+    const session = sessionById(ctx, sessionId);
+    if (session !== undefined && session !== null) {
+      if (Array.isArray(session.log)) observed = activeSystemPromptSectionsFromEvents(session.log);
+      else if (typeof session.deriveMessages === 'function') observed = activeSystemPromptSections(session.deriveMessages());
+    }
+  } catch {
+  }
+  if (observed === null || observed.checked !== true) {
+    try {
+      const persistence = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : undefined;
+      if (persistence !== undefined && persistence !== null && typeof persistence.open === 'function') {
+        const handle = await persistence.open(sessionId, 'read');
+        try {
+          const result = await handle.read(0);
+          observed = activeSystemPromptSectionsFromEvents(Array.isArray(result?.events) ? result.events : []);
+        } finally {
+          if (handle !== null && handle !== undefined && typeof handle.close === 'function') {
+            try {
+              await handle.close();
+            } catch {
+            }
+          }
+        }
+      }
+    } catch {
+    }
+  }
+  const delivery = deliveryFromObserved(state, expected, observed);
+  if (delivery !== null) boundedRemember(state.deliveryBySession, sessionId, delivery);
+  return delivery;
 }
 const personaInRequest = new WeakMap();
 const personaRendered = new WeakMap();
@@ -1413,7 +1495,7 @@ function cacheResetOf(state, sessionId) {
 function hasReplacementChars(text) {
   return typeof text === 'string' && text.indexOf(REPLACEMENT_CHAR) !== -1;
 }
-function viewOf(state, ctx, sessionId) {
+async function viewOf(state, ctx, sessionId) {
   try {
     syncSection(state, ctx);
   } catch (error) {
@@ -1433,18 +1515,15 @@ function viewOf(state, ctx, sessionId) {
   const seen = baselineForSession(state, ctx, typeof sessionId === 'string' ? sessionId : '');
   const mismatch = historyMismatchOf(state, ctx, seen.sessionId);
   const expectedDelivery = activeDeliverySignature(state, wantSession);
-  const delivery = wantSession === null ? undefined : state.deliveryBySession.get(wantSession);
-  const deliveryVerified = delivery !== undefined && delivery.signature === expectedDelivery.signature;
-  const dropped = deliveryVerified
-    ? delivery.wanted === true && delivery.delivered !== true
-    : personaDroppedOf(state, wantSession);
+  const delivery = await resolvePersonaDelivery(state, ctx, wantSession, expectedDelivery);
+  const deliveryVerified = delivery !== null && delivery.signature === expectedDelivery.signature;
+  const dropped = deliveryVerified ? delivery.dropped === true : personaDroppedOf(state, wantSession);
   let own = assemblyForSession(state, typeof sessionId === 'string' ? sessionId : '');
-  if (deliveryVerified) {
-    const deliveredNow = delivery.wanted === true && delivery.delivered === true;
+  if (deliveryVerified && (delivery.delivered === true || delivery.dropped === true)) {
     own = {
       ...own,
-      appliedAt: deliveredNow ? delivery.checkedAt : null,
-      droppedAt: delivery.wanted === true && !deliveredNow ? delivery.checkedAt : null,
+      appliedAt: delivery.delivered === true ? delivery.checkedAt : null,
+      droppedAt: delivery.dropped === true ? delivery.checkedAt : null,
     };
   }
   const minimalMode = presetCollapses(state, ctx, presetIdOfSession(state, ctx, wantSession));
@@ -1824,7 +1903,7 @@ function mount(ctx, config, cleanups) {
           await settlePendingMigration(state);
           const askedSession = url.searchParams.get('session') ?? '';
           if (url.pathname === `${ROUTE_PREFIX}/state`) {
-            const payload = JSON.stringify(viewOf(state, ctx, askedSession));
+            const payload = JSON.stringify(await viewOf(state, ctx, askedSession));
             const etag = `"${createHash('sha1').update(payload).digest('hex')}"`;
             res.statusCode = 200;
             res.setHeader('content-type', 'application/json; charset=utf-8');
@@ -2164,7 +2243,7 @@ function mount(ctx, config, cleanups) {
           if (url.pathname === `${ROUTE_PREFIX}/notices`) {
             await readJsonBody(req).catch(() => {});
             const cleared = dismissHostNotices();
-            sendJson(res, 200, { ok: true, cleared, warnings: viewOf(state, ctx, askedSession).warnings });
+            sendJson(res, 200, { ok: true, cleared, warnings: (await viewOf(state, ctx, askedSession)).warnings });
             return;
           }
           if (url.pathname === `${ROUTE_PREFIX}/switches`) {
