@@ -4,7 +4,8 @@ window.__ModuleLoader__.load({
   factory: function logImportChunk(require) {
     'use strict';
     function create(deps) {
-      const { USER_OPEN, USER_CLOSE, ASSISTANT_OPEN, ASSISTANT_CLOSE, FILE_OPEN, FILE_CLOSE, HISTORY_WRAPPER_LINES, HISTORY_FRAME_LINES, HISTORY_FRAME_ESCAPE, HISTORY_LEGACY_TAGS, HISTORY_LEGACY_PREAMBLE, LEGACY_USER_MARKER, IMAGE_EXTENSIONS, ZSTD_MAGIC, decodeUtf8, historyBytesOf } = deps;
+      const { USER_OPEN, USER_CLOSE, ASSISTANT_OPEN, ASSISTANT_CLOSE, FILE_OPEN, FILE_CLOSE, HISTORY_WRAPPER_LINES, HISTORY_FRAME_LINES, HISTORY_FRAME_ESCAPE, HISTORY_LEGACY_TAGS, HISTORY_LEGACY_PREAMBLE, LEGACY_USER_MARKER, IMAGE_EXTENSIONS, ZSTD_MAGIC, decodeUtf8, historyBytesOf, PERSONA_HISTORY_SOURCE_KIND, LEGACY_PERSONA_HISTORY_SOURCE_KINDS } = deps;
+      const PERSONA_HISTORY_SOURCE_KINDS = [PERSONA_HISTORY_SOURCE_KIND, ...LEGACY_PERSONA_HISTORY_SOURCE_KINDS];
       const THINKING_OPEN = '<thinking>';
       const THINKING_CLOSE = '</thinking>';
       function attachmentFileName(block) {
@@ -198,7 +199,7 @@ window.__ModuleLoader__.load({
           if (type === 'user/message') {
             const content = event.data?.content;
             const plain = textOfBlocks(content).trim();
-            const isInjected = event.data?.source?.kind === 'persona-history'
+            const isInjected = PERSONA_HISTORY_SOURCE_KINDS.includes(event.data?.source?.kind)
               || looksInjected(plain);
             if (isInjected) {
               const inner = retagLegacyUserMarkers(unwrapPersonaHistory(plain));

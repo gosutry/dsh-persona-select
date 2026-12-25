@@ -45,6 +45,8 @@ window.__ModuleLoader__.load({
     const HISTORY_FRAME_LINES = ['<system-reminder>', '</system-reminder>'];
     const HISTORY_FRAME_ESCAPE = '<\\/system-reminder>';
     const HISTORY_LEGACY_TAGS = ['<persona-history>', '</persona-history>'];
+    const PERSONA_HISTORY_SOURCE_KIND = 'persona-history';
+    const LEGACY_PERSONA_HISTORY_SOURCE_KINDS = ['persona-history'];
     const HISTORY_LEGACY_PREAMBLE = [
       '以下是本会话开始之前，你与用户之间已经发生过的对话记录。',
       '把它当作已经发生的事实延续下去；不要复述本段说明，也不要向用户确认收到。',
@@ -87,7 +89,7 @@ window.__ModuleLoader__.load({
       async function logImport() {
         if (chunks.logImport === null) {
           try {
-            chunks.logImport = (await loadChunk('client.log-import.js')).create({ USER_OPEN, USER_CLOSE, ASSISTANT_OPEN, ASSISTANT_CLOSE, FILE_OPEN, FILE_CLOSE, HISTORY_WRAPPER_LINES, HISTORY_FRAME_LINES, HISTORY_FRAME_ESCAPE, HISTORY_LEGACY_TAGS, HISTORY_LEGACY_PREAMBLE, LEGACY_USER_MARKER, IMAGE_EXTENSIONS, ZSTD_MAGIC, decodeUtf8, historyBytesOf });
+            chunks.logImport = (await loadChunk('client.log-import.js')).create({ USER_OPEN, USER_CLOSE, ASSISTANT_OPEN, ASSISTANT_CLOSE, FILE_OPEN, FILE_CLOSE, HISTORY_WRAPPER_LINES, HISTORY_FRAME_LINES, HISTORY_FRAME_ESCAPE, HISTORY_LEGACY_TAGS, HISTORY_LEGACY_PREAMBLE, LEGACY_USER_MARKER, IMAGE_EXTENSIONS, ZSTD_MAGIC, decodeUtf8, historyBytesOf, PERSONA_HISTORY_SOURCE_KIND, LEGACY_PERSONA_HISTORY_SOURCE_KINDS });
           } catch (problem) {
             chunks.logImport = null;
             throw problem;

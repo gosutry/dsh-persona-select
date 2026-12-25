@@ -5,6 +5,7 @@ import {
   FOLLOW_SECTION_ORDER,
   MAX_NAME_LENGTH,
   MAX_PERSONAS,
+  LEGACY_PERSONA_HISTORY_SOURCE_KINDS,
   PERSONA_HISTORY_SOURCE_KIND,
   SWITCH_KEYS,
   acceptSectionOrder,
@@ -41,7 +42,7 @@ import {
   writeStoreFile,
 } from './store.js';
 const PLUGIN_NAME = 'dsh-persona-select';
-const PLUGIN_VERSION = '0.5.10';
+const PLUGIN_VERSION = '0.5.11';
 const ROUTE_PREFIX = '/persona-select';
 const SECTION_NAME = 'plugin:persona-select';
 const HISTORY_PROJECTION_KEY = 'personaSelectHistory';
@@ -732,6 +733,69 @@ function toolBaselineState(agent) {
     return 'unknown';
   }
 }
+
+function activeDeliverySignature(state, sessionId) {
+  try {
+    const id = activeIdOf(state.doc, sessionId) ?? '';
+    const text = activeTextOf(state.doc, sessionId) ?? '';
+    return {
+      wanted: text.trim() !== '',
+      signature: `${id}\u0000${createHash('sha1').update(text, 'utf8').digest('hex').slice(0, 16)}`,
+      text,
+    };
+  } catch {
+    return { wanted: false, signature: '', text: '' };
+  }
+}
+/** 重放最终请求里已提交的 system-prompt 段，返回最后生效的段名 -> 文本。 */
+function activeSystemPromptSections(messages) {
+  const active = new Map();
+  let checked = false;
+  if (!Array.isArray(messages)) return { active, checked };
+  for (const message of messages) {
+    if (message?.role !== 'system') continue;
+    const source = message?.source;
+    if (source?.kind !== 'system-prompt') continue;
+    checked = true;
+    if (source.reset === true) active.clear();
+    const sections = Array.isArray(source.sections) ? source.sections : [];
+    const content = Array.isArray(message.content) ? message.content : [];
+    for (const section of sections) {
+      if (section === null || typeof section !== 'object') continue;
+      const name = section.name;
+      if (typeof name !== 'string' || name === '') continue;
+      if (section.state !== 'active') {
+        active.delete(name);
+        continue;
+      }
+      const index = Number.isInteger(section.contentIndex) ? section.contentIndex : -1;
+      const block = index >= 0 ? content[index] : undefined;
+      active.set(name, typeof block?.text === 'string' ? block.text : '');
+    }
+  }
+  return { active, checked };
+}
+function verifyPersonaDelivery(state, sessionId, messages) {
+  const expected = activeDeliverySignature(state, sessionId);
+  const observed = activeSystemPromptSections(messages);
+  if (!observed.checked) return null;
+  const sectionName = state.section.name ?? SECTION_NAME;
+  const actual = observed.active.get(sectionName);
+  const delivered = expected.wanted
+    && typeof actual === 'string'
+    && actual.trim() === expected.text.trim();
+  return {
+    signature: expected.signature,
+    wanted: expected.wanted,
+    delivered,
+    checkedAt: Date.now(),
+    activeNames: [...observed.active.keys()],
+  };
+}
+function rememberPersonaDelivery(state, sessionId, delivery) {
+  if (typeof sessionId !== 'string' || sessionId === '' || delivery === null || delivery === undefined) return;
+  boundedRemember(state.deliveryBySession, sessionId, delivery);
+}
 const personaInRequest = new WeakMap();
 const personaRendered = new WeakMap();
 /** 上一次请求真正发出去的人设正文：正文被改动时也走整段替换，而不是追加。 */
@@ -915,6 +979,7 @@ function syncSection(state, ctx) {
   const wanted = effectiveSectionOrder(state.doc, state.configuredOrder, null);
   if (state.section.disposer !== null && state.section.order === wanted) return;
   const register = (order) => {
+    state.section.name = SECTION_NAME;
     if (state.section.disposer !== null) {
       const previous = state.section.disposer;
       state.section.disposer = null;
@@ -1367,8 +1432,21 @@ function viewOf(state, ctx, sessionId) {
   }
   const seen = baselineForSession(state, ctx, typeof sessionId === 'string' ? sessionId : '');
   const mismatch = historyMismatchOf(state, ctx, seen.sessionId);
-  const dropped = personaDroppedOf(state, wantSession);
-  const own = assemblyForSession(state, typeof sessionId === 'string' ? sessionId : '');
+  const expectedDelivery = activeDeliverySignature(state, wantSession);
+  const delivery = wantSession === null ? undefined : state.deliveryBySession.get(wantSession);
+  const deliveryVerified = delivery !== undefined && delivery.signature === expectedDelivery.signature;
+  const dropped = deliveryVerified
+    ? delivery.wanted === true && delivery.delivered !== true
+    : personaDroppedOf(state, wantSession);
+  let own = assemblyForSession(state, typeof sessionId === 'string' ? sessionId : '');
+  if (deliveryVerified) {
+    const deliveredNow = delivery.wanted === true && delivery.delivered === true;
+    own = {
+      ...own,
+      appliedAt: deliveredNow ? delivery.checkedAt : null,
+      droppedAt: delivery.wanted === true && !deliveredNow ? delivery.checkedAt : null,
+    };
+  }
   const minimalMode = presetCollapses(state, ctx, presetIdOfSession(state, ctx, wantSession));
   const notCarried = historyNotCarriedOf(
     state, ctx, seen.sessionId, personaSwitchedOf(state, seen.sessionId),
@@ -1490,7 +1568,8 @@ function deepFreeze(value) {
   return walk(value);
 }
 function isPersonaHistorySource(source) {
-  return source?.kind === PERSONA_HISTORY_SOURCE_KIND;
+  const kind = source?.kind;
+  return kind === PERSONA_HISTORY_SOURCE_KIND || LEGACY_PERSONA_HISTORY_SOURCE_KINDS.includes(kind);
 }
 function createHistoryMessage(text) {
   return deepFreeze({
@@ -1633,7 +1712,7 @@ function mount(ctx, config, cleanups) {
     stats: null,
     canonicalCache: new Map(),
     configuredOrder: Number.isFinite(configuredOrder) ? configuredOrder : DEFAULT_SECTION_ORDER,
-    section: { order: null, disposer: null },
+    section: { order: null, disposer: null, name: SECTION_NAME },
     assembly: {
       appliedAt: null,
       droppedAt: null,
@@ -1647,6 +1726,7 @@ function mount(ctx, config, cleanups) {
       sessionId: null,
     },
     assemblyBySession: new Map(),
+    deliveryBySession: new Map(),
     deferredRecords: new Map(),
     deferredTimer: null,
     writeQueue: Promise.resolve(),
@@ -2479,7 +2559,6 @@ function mount(ctx, config, cleanups) {
         refresh(state);
         const predicate = stripPredicateFor(sessionId);
         const stripTools = switchValueOf(state.doc, sessionId, 'stripTools') === true;
-        if (predicate === null && !stripTools) return next();
         const messages = Array.isArray(options.messages) ? options.messages : [];
         let kept = messages;
         if (predicate !== null) {
@@ -2504,6 +2583,7 @@ function mount(ctx, config, cleanups) {
             kept = filtered;
           }
         }
+        rememberPersonaDelivery(state, sessionId, verifyPersonaDelivery(state, sessionId, kept));
         if (kept === messages && !stripTools) return next();
         const rewritten = { ...options, messages: kept };
         if (stripTools) {

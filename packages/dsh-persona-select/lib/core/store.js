@@ -16,6 +16,8 @@ const MAX_SESSION_RECORDS = 500;
 export const MAX_NAME_LENGTH = 40;
 export const MAX_PERSONAS = 200;
 export const PERSONA_HISTORY_SOURCE_KIND = 'persona-history';
+/** 旧会话日志里可能保存过的历史来源名；读取时一并兼容，写入只用 PERSONA_HISTORY_SOURCE_KIND。 */
+export const LEGACY_PERSONA_HISTORY_SOURCE_KINDS = Object.freeze(['persona-history']);
 export function normalizeHistory(raw) {
   if (raw === null || typeof raw !== 'object') return null;
   if (typeof raw.text === 'string') {
